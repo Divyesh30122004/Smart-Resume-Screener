@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Smart Resume Screener</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --border: #262b36; --text: #e7e9ee;
+    --muted: #9aa2b1; --accent: #6d5efc; --good: #34d399; --warn: #fbbf24; --bad: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 24px 32px; border-bottom: 1px solid var(--border); }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 32px 64px; display: grid; gap: 24px; grid-template-columns: 1fr 1fr; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  .panel h2 { margin: 0 0 14px; font-size: 15px; }
+  .full { grid-column: 1 / -1; }
+  label { display:block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  input, textarea, select { width: 100%; background: #0f1115; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; color: var(--text); font-size: 13px; font-family: inherit; }
+  textarea { min-height: 90px; resize: vertical; }
+  button { margin-top: 14px; background: var(--accent); color: white; border: none; border-radius: 8px; padding: 9px 16px; font-size: 13px; cursor: pointer; font-weight: 600; }
+  button.secondary { background: transparent; border: 1px solid var(--border); color: var(--text); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .list-item { padding: 10px; border: 1px solid var(--border); border-radius: 8px; margin-top: 8px; font-size: 13px; }
+  .list-item strong { display:block; }
+  .tag { display:inline-block; background:#232838; border-radius:6px; padding:2px 7px; font-size:11px; margin:2px 3px 0 0; color: var(--muted); }
+  .score { font-weight: 700; font-size: 18px; }
+  .score.good { color: var(--good); } .score.warn { color: var(--warn); } .score.bad { color: var(--bad); }
+  .row { display:flex; justify-content: space-between; align-items:center; }
+  .status { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  #candidateSelect { margin-top: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🧠 Smart Resume Screener</h1>
+  <p>Upload resumes, define a job, and let the LLM shortlist the best-fit candidates.</p>
+  <p class="status" id="healthStatus">Checking API…</p>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>1. Upload Resume</h2>
+    <label>Resume file (PDF or .txt)</label>
+    <input type="file" id="resumeFile" accept=".pdf,.txt,.md" />
+    <button id="uploadBtn">Upload &amp; Parse</button>
+    <div id="uploadResult"></div>
+  </section>
+
+  <section class="panel">
+    <h2>2. Add Job Description</h2>
+    <label>Job Title</label>
+    <input type="text" id="jobTitle" placeholder="e.g. Backend Engineer (Node.js)" />
+    <label>Description</label>
+    <textarea id="jobDescription" placeholder="Paste the job description here..."></textarea>
+    <label>Required skills (comma separated, optional)</label>
+    <input type="text" id="jobSkills" placeholder="node.js, postgresql, docker" />
+    <button id="jobBtn">Save Job</button>
+    <div id="jobResult"></div>
+  </section>
+
+  <section class="panel full">
+    <h2>3. Run Matching</h2>
+    <div class="row">
+      <div style="flex:1; margin-right:12px;">
+        <label>Job</label>
+        <select id="jobSelect"></select>
+      </div>
+      <div style="flex:1;">
+        <label>Shortlist threshold (score ≥)</label>
+        <input type="number" id="threshold" value="7" min="1" max="10" step="0.5" />
+      </div>
+    </div>
+    <button id="matchAllBtn">Score All Resumes Against Selected Job</button>
+    <div id="matchStatus" class="status"></div>
+  </section>
+
+  <section class="panel full">
+    <h2>4. Shortlist</h2>
+    <div id="shortlist"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+async function api(path, options) {
+  const res = await fetch(`/api${path}`, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+async function checkHealth() {
+  try {
+    const h = await api("/health");
+    $("healthStatus").textContent = h.llmConfigured
+      ? "✅ API online · LLM scoring active"
+      : "⚠️ API online · ANTHROPIC_API_KEY not set (using offline heuristic scoring)";
+  } catch {
+    $("healthStatus").textContent = "❌ API unreachable";
+  }
+}
+
+$("uploadBtn").onclick = async () => {
+  const file = $("resumeFile").files[0];
+  if (!file) return alert("Choose a file first");
+  $("uploadBtn").disabled = true;
+  $("uploadResult").textContent = "Parsing...";
+  const form = new FormData();
+  form.append("resume", file);
+  try {
+    const resume = await api("/resumes/upload", { method: "POST", body: form });
+    $("uploadResult").innerHTML = `<div class="list-item">
+      <strong>${resume.candidateName || resume.fileName}</strong>
+      ${resume.skills.map(s => `<span class="tag">${s}</span>`).join("")}
+    </div>`;
+  } catch (err) {
+    $("uploadResult").textContent = "Error: " + err.message;
+  } finally {
+    $("uploadBtn").disabled = false;
+  }
+};
+
+$("jobBtn").onclick = async () => {
+  const title = $("jobTitle").value.trim();
+  const description = $("jobDescription").value.trim();
+  const requiredSkills = $("jobSkills").value.split(",").map(s => s.trim()).filter(Boolean);
+  if (!title || !description) return alert("Title and description are required");
+  try {
+    const job = await api("/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, description, requiredSkills }),
+    });
+    $("jobResult").innerHTML = `<div class="list-item"><strong>${job.title}</strong> saved (ID ${job.id})</div>`;
+    await loadJobs();
+  } catch (err) {
+    $("jobResult").textContent = "Error: " + err.message;
+  }
+};
+
+async function loadJobs() {
+  const jobs = await api("/jobs");
+  $("jobSelect").innerHTML = jobs.map(j => `<option value="${j.id}">${j.title}</option>`).join("");
+}
+
+$("matchAllBtn").onclick = async () => {
+  const jobId = $("jobSelect").value;
+  if (!jobId) return alert("Save a job first");
+  const shortlistThreshold = parseFloat($("threshold").value) || 7;
+  $("matchAllBtn").disabled = true;
+  $("matchStatus").textContent = "Scoring resumes against job description via LLM...";
+  try {
+    const result = await api("/match/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jobId: Number(jobId), shortlistThreshold }),
+    });
+    $("matchStatus").textContent = `Processed ${result.processed} resume(s).`;
+    await loadShortlist(jobId);
+  } catch (err) {
+    $("matchStatus").textContent = "Error: " + err.message;
+  } finally {
+    $("matchAllBtn").disabled = false;
+  }
+};
+
+async function loadShortlist(jobId) {
+  const data = await api(`/match/shortlist/${jobId}`);
+  $("shortlist").innerHTML = data.candidates.map(c => {
+    const cls = c.score >= 7 ? "good" : c.score >= 4 ? "warn" : "bad";
+    return `<div class="list-item">
+      <div class="row">
+        <strong>${c.candidateName || c.fileName}</strong>
+        <span class="score ${cls}">${c.score}/10 ${c.shortlisted ? "⭐" : ""}</span>
+      </div>
+      <div style="color:var(--muted); margin-top:4px;">${c.justification}</div>
+      <div style="margin-top:6px;">
+        ${c.matchedSkills.map(s => `<span class="tag" style="color:var(--good)">${s}</span>`).join("")}
+        ${c.missingSkills.map(s => `<span class="tag" style="color:var(--bad)">missing: ${s}</span>`).join("")}
+      </div>
+    </div>`;
+  }).join("") || "<p class='status'>No matches yet — run matching above.</p>";
+}
+
+$("jobSelect").onchange = (e) => { if (e.target.value) loadShortlist(e.target.value); };
+
+checkHealth();
+loadJobs();
+</script>
+</body>
+</html>
